@@ -1,0 +1,43 @@
+{
+  "name": "claude-session-hud",
+  "version": "0.1.0",
+  "description": "Live macOS desktop widget (Übersicht) for Claude Code sessions - status, current activity, click-to-focus the VS Code window, and idle notifications.",
+  "bin": {
+    "claude-session-hud": "bin/cli.js"
+  },
+  "engines": {
+    "node": ">=16"
+  },
+  "os": [
+    "darwin"
+  ],
+  "files": [
+    "bin",
+    "lib",
+    "scripts",
+    "widget",
+    "templates",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node test/smoke.js"
+  },
+  "keywords": [
+    "claude",
+    "claude-code",
+    "ubersicht",
+    "widget",
+    "macos",
+    "sessions"
+  ],
+  "license": "MIT",
+  "author": "xmlew",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xmlew/claude-session-hud.git"
+  },
+  "bugs": {
+    "url": "https://github.com/xmlew/claude-session-hud/issues"
+  },
+  "homepage": "https://github.com/xmlew/claude-session-hud#readme"
+}

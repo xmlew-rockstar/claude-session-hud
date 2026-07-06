@@ -1,0 +1,100 @@
+'use strict';
+// Smoke test: exercises the settings merge and a full install/uninstall
+// against a throwaway HOME so it never touches the real ~/.claude.
+// Run: node test/smoke.js
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const assert = require('assert');
+const { execFileSync } = require('child_process');
+
+const PKG_ROOT = path.join(__dirname, '..');
+let pass = 0;
+function ok(name) { console.log(`  ✓ ${name}`); pass++; }
+
+// Fresh temp HOME per run.
+const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'csh-'));
+function freshModules() {
+  // Re-require with the temp HOME picked up by paths.js.
+  for (const k of Object.keys(require.cache)) {
+    if (k.includes(path.join(PKG_ROOT, 'lib'))) delete require.cache[k];
+  }
+}
+
+process.env.HOME = tmpHome;
+freshModules();
+const P = require('../lib/paths');
+const settings = require('../lib/settings');
+
+console.log(`temp HOME: ${tmpHome}\n`);
+
+// --- settings merge: preserves a pre-existing unrelated hook ---
+console.log('settings merge:');
+fs.mkdirSync(P.CLAUDE_DIR, { recursive: true });
+const userHook = {
+  hooks: {
+    Stop: [{ hooks: [{ type: 'command', command: '/usr/bin/true' }] }],
+  },
+  someOtherKey: 42,
+};
+fs.writeFileSync(P.SETTINGS, JSON.stringify(userHook, null, 2));
+
+settings.install();
+let s = JSON.parse(fs.readFileSync(P.SETTINGS, 'utf8'));
+assert.strictEqual(s.someOtherKey, 42, 'unrelated keys preserved');
+ok('unrelated top-level keys preserved');
+const stopCmds = s.hooks.Stop.flatMap((g) => g.hooks.map((h) => h.command));
+assert(stopCmds.includes('/usr/bin/true'), 'user Stop hook preserved');
+ok('pre-existing user Stop hook preserved');
+assert(stopCmds.some((c) => c.includes('session_activity.sh')), 'our Stop hook added');
+ok('our Stop hook added alongside');
+assert(s.hooks.Notification && s.hooks.PreToolUse && s.hooks.UserPromptSubmit && s.hooks.SessionEnd, 'all events present');
+ok('all five hook events present');
+
+// --- idempotency: install twice, no duplicates ---
+settings.install();
+s = JSON.parse(fs.readFileSync(P.SETTINGS, 'utf8'));
+const activityCount = JSON.stringify(s).split('session_activity.sh').length - 1;
+assert.strictEqual(activityCount, 5, `expected 5 activity refs, got ${activityCount}`);
+ok('re-install is idempotent (no duplicate hooks)');
+
+// --- uninstall: our hooks gone, user hook stays ---
+settings.uninstall();
+s = JSON.parse(fs.readFileSync(P.SETTINGS, 'utf8'));
+assert(!JSON.stringify(s).includes('session_activity.sh'), 'our hooks removed');
+assert(!JSON.stringify(s).includes('notify.sh'), 'notify removed');
+ok('uninstall removes all our hooks');
+assert(s.hooks.Stop.flatMap((g) => g.hooks.map((h) => h.command)).includes('/usr/bin/true'), 'user hook survives');
+ok('user hook survives uninstall');
+assert.strictEqual(s.someOtherKey, 42);
+ok('unrelated keys survive uninstall');
+
+// --- full install to files (skip deps + activation) ---
+console.log('\nfile install (--skip-deps --no-activate):');
+execFileSync('node', [path.join(PKG_ROOT, 'bin', 'cli.js'), 'install', '--skip-deps', '--no-activate'],
+  { env: { ...process.env, HOME: tmpHome }, stdio: 'ignore' });
+for (const n of P.SCRIPT_NAMES) {
+  assert(fs.existsSync(path.join(P.HOOKS_DIR, n)), `${n} installed`);
+  const mode = fs.statSync(path.join(P.HOOKS_DIR, n)).mode & 0o111;
+  assert(mode, `${n} is executable`);
+}
+ok('all hook scripts installed + executable');
+const widget = fs.readFileSync(P.WIDGET_FILE, 'utf8');
+assert(!widget.includes('__HOOKS_DIR__'), 'widget placeholder replaced');
+assert(widget.includes(P.HOOKS_DIR), 'widget has real hooks dir');
+ok('widget rendered with real paths');
+const plist = fs.readFileSync(P.PLIST_FILE, 'utf8');
+assert(!plist.includes('__IDLE_SCRIPT__') && plist.includes(P.HOOKS_DIR), 'plist rendered');
+ok('launchd plist rendered with real paths');
+
+// --- uninstall clears files ---
+execFileSync('node', [path.join(PKG_ROOT, 'bin', 'cli.js'), 'uninstall'],
+  { env: { ...process.env, HOME: tmpHome }, stdio: 'ignore' });
+assert(!fs.existsSync(P.WIDGET_FILE), 'widget removed');
+assert(!fs.existsSync(P.PLIST_FILE), 'plist removed');
+assert(!fs.existsSync(path.join(P.HOOKS_DIR, 'notify.sh')), 'scripts removed');
+ok('uninstall clears installed files');
+
+fs.rmSync(tmpHome, { recursive: true, force: true });
+console.log(`\n${pass} checks passed.`);
