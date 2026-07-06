@@ -34,10 +34,10 @@
   "author": "xmlew",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xmlew/claude-session-hud.git"
+    "url": "git+https://github.com/xmlew-rockstar/claude-session-hud.git"
   },
   "bugs": {
-    "url": "https://github.com/xmlew/claude-session-hud/issues"
+    "url": "https://github.com/xmlew-rockstar/claude-session-hud/issues"
   },
-  "homepage": "https://github.com/xmlew/claude-session-hud#readme"
+  "homepage": "https://github.com/xmlew-rockstar/claude-session-hud#readme"
 }
