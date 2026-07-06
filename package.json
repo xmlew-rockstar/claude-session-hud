@@ -1,6 +1,6 @@
 {
   "name": "claude-session-hud",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Live macOS desktop widget (Übersicht) for Claude Code sessions - status, current activity, click-to-focus the VS Code window, and idle notifications.",
   "bin": {
     "claude-session-hud": "bin/cli.js"
