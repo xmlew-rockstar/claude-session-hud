@@ -1,7 +1,16 @@
 #!/bin/bash
-# Raises the VS Code window whose workspace folder is the deepest ancestor of
-# a session's cwd. Handles windows opened on a parent/monorepo folder (e.g.
-# "Developer") that contains the session's repo.
+# Focuses the host app / window / tab for a Claude Code session.
+#
+# The host app is detected by walking the process tree from the session's pid
+# up to the owning .app bundle (Claude Code's registry doesn't record it).
+# Dispatch:
+#   - VS Code + forks : raise the window whose workspace folder is the deepest
+#                       ancestor of the session cwd (Accessibility).
+#   - Terminal.app    : select the tab whose tty matches the session (Automation).
+#   - anything else   : activate the correct app (best-effort, app-level only).
+# The correct app is always brought forward first (needs no special permission);
+# the precise window/tab raise is best-effort on top of that.
+#
 # Usage: focus_session.sh <sessionId>
 
 sid="$1"
@@ -9,40 +18,63 @@ sid="$1"
 
 reg="$HOME/.claude/sessions"
 cwd=""
+pid=""
 for f in "$reg"/*.json; do
   if [ "$(jq -r '.sessionId // empty' "$f" 2>/dev/null)" = "$sid" ]; then
     cwd="$(jq -r '.cwd // empty' "$f" 2>/dev/null)"
+    pid="$(jq -r '.pid // empty' "$f" 2>/dev/null)"
     break
   fi
 done
-[ -z "$cwd" ] && exit 0
+[ -z "$pid" ] && exit 0
 
-open -a "Visual Studio Code"
+# Guard against a stale registry pid that macOS may have recycled for an
+# unrelated process: only act if the pid is still a Claude process. Without
+# this, a reused pid could focus (open -a) a completely unrelated app.
+case "$(ps -o comm= -p "$pid" 2>/dev/null)" in
+  claude | */claude) ;;
+  *) exit 0 ;;
+esac
 
-# Pick the window whose title's root-folder segment is the deepest path
-# component of cwd. Match on "/<root>/" against cwd+"/" so partial names
-# (Developer vs Developer2) don't false-match. Requires Accessibility
-# permission for the app running this (e.g. Ubersicht); degrades to just
-# bringing VS Code forward without it.
-osascript - "$cwd" <<'OSA' >/dev/null 2>&1
+# Resolve the host .app by walking ancestors of the claude pid.
+hostapp=""
+cur="$pid"
+depth=0
+while [ -n "$cur" ] && [ "$cur" != "1" ] && [ "$cur" != "0" ] && [ "$depth" -lt 20 ]; do
+  comm="$(ps -o comm= -p "$cur" 2>/dev/null)"
+  case "$comm" in
+    *.app/Contents/MacOS/*)
+      hostapp="$(printf '%s' "$comm" | sed 's#\.app/.*#.app#; s#.*/##')"
+      break ;;
+  esac
+  cur="$(ps -o ppid= -p "$cur" 2>/dev/null | tr -d ' ')"
+  depth=$(( depth + 1 ))
+done
+# Host undetermined (session died mid-click, sandboxed, etc): do nothing.
+[ -z "$hostapp" ] && exit 0
+
+appname="${hostapp%.app}"
+
+focus_vscode_window() {
+  # $1 = System Events process name for this editor
+  [ -z "$cwd" ] && return
+  osascript - "$1" "$cwd" <<'OSA' >/dev/null 2>&1
 on run argv
-  set theCwd to (item 1 of argv) & "/"
+  set procName to item 1 of argv
+  set theCwd to (item 2 of argv) & "/"
   set bestOffset to 0
   set bestWin to missing value
   tell application "System Events"
-    if not (exists process "Code") then return
-    tell process "Code"
+    if not (exists process procName) then return
+    tell process procName
       repeat with w in windows
-        set rootName to my lastSegment(title of w)
-        if rootName is not "" then
-          set needle to "/" & rootName & "/"
-          if theCwd contains needle then
-            set o to offset of needle in theCwd
-            if o > bestOffset then
-              set bestOffset to o
-              set bestWin to w
-            end if
-          end if
+        -- Deepest cwd match across all windows wins. Splitting is done in a
+        -- handler on a plain string; doing `text items of (title of w)` inline
+        -- here misroutes to System Events as a UI accessor (error -1700).
+        set o to my segOffset((title of w) as text, theCwd)
+        if o > bestOffset then
+          set bestOffset to o
+          set bestWin to w
         end if
       end repeat
       if bestWin is not missing value then
@@ -53,17 +85,72 @@ on run argv
   end tell
 end run
 
-on lastSegment(t)
+-- Deepest offset at which any em-dash segment of the title is a path component
+-- of cwd. Checks EVERY segment (not just the last), so it works whether or not
+-- the default window.title appends the app name after the folder.
+on segOffset(titleText, theCwd)
+  set best to 0
   set AppleScript's text item delimiters to "—"
-  set segs to text items of t
+  set segs to text items of titleText
   set AppleScript's text item delimiters to ""
-  set seg to item -1 of segs
-  repeat while seg starts with " "
-    set seg to text 2 thru -1 of seg
+  repeat with segRaw in segs
+    set seg to my trimSpace(segRaw as text)
+    if seg is not "" then
+      set needle to "/" & seg & "/"
+      if theCwd contains needle then
+        set o to offset of needle in theCwd
+        if o > best then set best to o
+      end if
+    end if
   end repeat
-  repeat while seg ends with " "
-    set seg to text 1 thru -2 of seg
+  return best
+end segOffset
+
+on trimSpace(s)
+  repeat while s starts with " "
+    set s to text 2 thru -1 of s
   end repeat
-  return seg
-end lastSegment
+  repeat while s ends with " "
+    set s to text 1 thru -2 of s
+  end repeat
+  return s
+end trimSpace
 OSA
+}
+
+focus_terminal_tab() {
+  local devtty
+  devtty="/dev/$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')"
+  # Bail on empty ("/dev/") or a no-controlling-terminal tty ("/dev/??").
+  case "$devtty" in "/dev/" | *\?*) return ;; esac
+  osascript - "$devtty" <<'OSA' >/dev/null 2>&1
+on run argv
+  set theTty to item 1 of argv
+  tell application "Terminal"
+    repeat with w in windows
+      repeat with t in tabs of w
+        if tty of t is theTty then
+          set selected tab of w to t
+          set frontmost of w to true
+          return
+        end if
+      end repeat
+    end repeat
+  end tell
+end run
+OSA
+}
+
+# Bring the correct app forward first - safe, needs no special permission.
+open -a "$appname" 2>/dev/null
+
+# Then attempt precise window/tab focus for hosts we support.
+case "$hostapp" in
+  "Visual Studio Code.app") focus_vscode_window "Code" ;;
+  "Visual Studio Code - Insiders.app") focus_vscode_window "Code - Insiders" ;;
+  "Cursor.app")             focus_vscode_window "Cursor" ;;
+  "Windsurf.app")           focus_vscode_window "Windsurf" ;;
+  "VSCodium.app")           focus_vscode_window "VSCodium" ;;
+  "Terminal.app")           focus_terminal_tab ;;
+  *)                        : ;;  # other hosts: app-level activation above
+esac
