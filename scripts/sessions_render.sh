@@ -22,6 +22,7 @@ fi
 
 alive_pids=""
 titles_tsv=""
+ctx_tsv=""
 for f in "${files[@]}"; do
   pid="$(jq -r '.pid // empty' "$f" 2>/dev/null)"
   [ -z "$pid" ] && continue
@@ -36,11 +37,28 @@ for f in "${files[@]}"; do
     title="$(grep '"type":"ai-title"' "$tp" 2>/dev/null | tail -1 | jq -r '.aiTitle // empty' 2>/dev/null)"
     [ -n "$title" ] && titles_tsv="$titles_tsv$sid	$title
 "
+
+    # Context-window usage: tokens fed to the model on the most recent main-chain
+    # (non-sidechain) turn = input + cache_creation + cache_read of its usage block.
+    # This is what occupies the context window and matches Claude Code's own /context.
+    cj="$(grep '"type":"assistant"' "$tp" 2>/dev/null \
+      | jq -c 'select((.isSidechain // false) == false)
+               | (.message.usage // {}) as $u
+               | {c: (($u.input_tokens // 0) + ($u.cache_creation_input_tokens // 0) + ($u.cache_read_input_tokens // 0)),
+                  m: (.message.model // "")}' 2>/dev/null \
+      | tail -1)"
+    ctok="$(printf '%s' "$cj" | jq -r '.c // 0' 2>/dev/null)"; [ -z "$ctok" ] && ctok=0
+    cmodel="$(printf '%s' "$cj" | jq -r '.m // ""' 2>/dev/null)"
+    ctx_tsv="$ctx_tsv$sid	$ctok	$cmodel
+"
   fi
 done
 
 title_map="$(printf '%s' "$titles_tsv" | jq -R -s 'split("\n") | map(select(length>0) | split("\t")) | map({(.[0]): .[1]}) | add // {}')"
 [ -z "$title_map" ] && title_map="{}"
+
+ctx_map="$(printf '%s' "$ctx_tsv" | jq -R -s 'split("\n") | map(select(length>0) | split("\t")) | map({(.[0]): {contextTokens: ((.[1] | tonumber?) // 0), model: (.[2] // "")}}) | add // {}')"
+[ -z "$ctx_map" ] && ctx_map="{}"
 
 actfiles=("$act"/*.json)
 if [ ${#actfiles[@]} -gt 0 ]; then
@@ -52,16 +70,20 @@ jq -s \
   --argjson now "$now" \
   --arg alive "$alive_pids" \
   --argjson activity "$activity_map" \
-  --argjson titles "$title_map" '
+  --argjson titles "$title_map" \
+  --argjson ctx "$ctx_map" '
   ($alive | split(" ") | map(select(length > 0) | tonumber)) as $live
   | map(select(.pid as $p | $live | index($p)))
   | map(
       ($activity[.sessionId] // {}) as $a
+      | ($ctx[.sessionId] // {}) as $c
       | {
           pid,
           sessionId,
           name: (.name // "session"),
           title: ($titles[.sessionId] // ""),
+          contextTokens: ($c.contextTokens // 0),
+          model: ($c.model // ""),
           status: (
             if ($a.kind // "") == "needs-you" then "needs-you"
             else (.status // "idle") end
