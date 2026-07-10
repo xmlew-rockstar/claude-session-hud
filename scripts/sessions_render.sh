@@ -66,12 +66,20 @@ if [ ${#actfiles[@]} -gt 0 ]; then
 fi
 [ -z "$activity_map" ] && activity_map="{}"
 
+# Account-wide usage limits (5h / weekly / Fable), refreshed out-of-band by
+# usage_poll.sh into this cache. Absent until the poller has run once.
+usage_json="$(cat "$HOME/.claude/session-hud/usage.json" 2>/dev/null)"
+[ -z "$usage_json" ] && usage_json="null"
+
 jq -s \
   --argjson now "$now" \
   --arg alive "$alive_pids" \
   --argjson activity "$activity_map" \
   --argjson titles "$title_map" \
-  --argjson ctx "$ctx_map" '
+  --argjson ctx "$ctx_map" \
+  --argjson usage "$usage_json" '
+  {
+    sessions: (
   ($alive | split(" ") | map(select(length > 0) | tonumber)) as $live
   | map(select(.pid as $p | $live | index($p)))
   | map(
@@ -98,4 +106,7 @@ jq -s \
       (if .status == "needs-you" then 0 elif .status == "busy" then 1 else 2 end),
       .age
     ])
-' "${files[@]}" 2>/dev/null || echo "[]"
+    ),
+    usage: $usage
+  }
+' "${files[@]}" 2>/dev/null || echo '{"sessions":[],"usage":null}'

@@ -10,6 +10,8 @@ Built on [Übersicht](https://tracesof.net/uebersicht/) and Claude Code hooks.
 ## What you get
 
 - **Live session list** - name/title, project, and `busy` / `idle` / `waiting` / `needs-you` state, refreshing every 2s.
+- **Context-window usage** - per session, `<model> · <used> / 1M · <state>`, colored green/amber/red as it fills.
+- **Usage-limit bars** - a full-height right-side rail of `5H` / `W` / `F` bars (5-hour, weekly, and weekly-Fable limits) polled from `/usage`, each showing its percent on top. The poll is adaptive: it runs more often when sessions are actively burning usage, rarely when idle.
 - **Current activity** - "→ Bash: git status", "→ Editing settings.json", "⏸ awaiting permission".
 - **Click to focus** - clicking a row focuses the session's host app. The host is detected from the session's process tree, so it works beyond VS Code (see [Supported hosts](#supported-hosts)).
 - **Idle notifications** - a desktop notification when a session has been waiting on you for more than 60s.
@@ -53,9 +55,10 @@ npx claude-session-hud install --no-activate    # write files only, don't load l
 
 | Path | What |
 |------|------|
-| `~/.claude/hooks/*.sh` | 5 hook/render scripts |
+| `~/.claude/hooks/*.sh` | 6 hook/render scripts |
 | `~/Library/Application Support/Übersicht/widgets/claude-sessions.jsx` | the widget |
 | `~/Library/LaunchAgents/com.claudecode.idlewatch.plist` | idle-watch agent (polls every 20s) |
+| `~/Library/LaunchAgents/com.claudecode.usagepoll.plist` | usage-poll agent (adaptive; caches `/usage` to `~/.claude/session-hud/`) |
 | `~/.claude/settings.json` | adds hooks (backed up first; your other hooks are left untouched) |
 
 `uninstall` reverses all of it and restores nothing else.
@@ -72,6 +75,15 @@ title. Activity ("what step") comes from Claude Code **hooks** this tool adds to
 > internals with no stable contract. A future Claude Code update could change a
 > field name and break the status/title parts of the widget. The hook-driven
 > parts (activity, notifications) are on documented APIs and are durable.
+
+The **usage-limit bars** come from Claude Code's `/usage`, which has no local
+cache or API - so the usage-poll agent reads it by spawning `claude -p "/usage"`
+and parsing its text output (best-effort; may need updating if the wording
+changes). Each poll creates and immediately deletes a throwaway transcript, so
+it does not clutter your session history. Polling is **adaptive**: it fires more
+often while sessions are actively growing their transcripts (i.e. burning usage)
+and backs off to ~45-minute checks when idle. `touch ~/.claude/session-hud/poll-trigger`
+to force a refresh (e.g. from a hook).
 
 ## Supported hosts
 

@@ -10,7 +10,7 @@ export const command = "/bin/bash __HOOKS_DIR__/sessions_render.sh";
 export const className = `
   top: 40px;
   right: 24px;
-  width: 300px;
+  width: 340px;
   font-family: -apple-system, "SF Pro Text", Helvetica, sans-serif;
   color: #f5f5f7;
   background: rgba(24, 24, 27, 0.96);
@@ -20,6 +20,9 @@ export const className = `
   border-radius: 16px;
   padding: 14px 16px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+
+  .wrap { display: flex; align-items: stretch; gap: 0; }
+  .main { flex: 1 1 auto; min-width: 0; }
 
   .hdr {
     display: flex;
@@ -32,6 +35,58 @@ export const className = `
     margin-bottom: 10px;
   }
   .attn { color: #ff9f0a; font-weight: 600; }
+  .counts { white-space: nowrap; }
+
+  .rail {
+    flex: 0 0 auto;
+    display: flex;
+    gap: 9px;
+    margin-left: 14px;
+    padding-left: 14px;
+    border-left: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .rail.stale { opacity: 0.4; }
+  .bar { display: flex; flex-direction: column; align-items: center; gap: 5px; cursor: default; }
+  .bar .pct {
+    font-size: 9px; line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums;
+    text-transform: none; letter-spacing: 0;
+  }
+  .bar .pct.ok { color: #4cd964; }
+  .bar .pct.warn { color: #ff9f0a; }
+  .bar .pct.danger { color: #ff453a; }
+  .bar .pct.na { color: rgba(255, 255, 255, 0.35); }
+  .bar .track {
+    width: 7px; flex: 1 1 auto; min-height: 48px; border-radius: 4px;
+    background: rgba(255, 255, 255, 0.12); position: relative; overflow: hidden;
+  }
+  .bar .fill { position: absolute; left: 0; right: 0; bottom: 0; border-radius: 4px; transition: height 0.3s ease; }
+  .bar .fill.ok { background: #4cd964; }
+  .bar .fill.warn { background: #ff9f0a; }
+  .bar .fill.danger { background: #ff453a; }
+  .bar .fill.na { background: rgba(255, 255, 255, 0.2); }
+  .bar .lbl {
+    position: relative;
+    font-size: 9px; font-weight: 600; line-height: 1; letter-spacing: 0.02em;
+    color: rgba(255, 255, 255, 0.92); text-transform: none; cursor: default;
+  }
+  .bar .lbl .ltip {
+    position: absolute;
+    bottom: 150%;
+    right: 0;
+    white-space: nowrap;
+    text-transform: none;
+    letter-spacing: 0.01em;
+    font-size: 10px; font-weight: 400;
+    background: rgba(0, 0, 0, 0.9);
+    color: rgba(255, 255, 255, 0.92);
+    padding: 4px 8px;
+    border-radius: 6px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+    z-index: 30;
+  }
+  .bar .lbl:hover .ltip { opacity: 1; }
 
   .row {
     display: flex;
@@ -67,11 +122,9 @@ export const className = `
   .ctx { font-size: 11px; margin-top: 2px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .ctx.ok { color: #4cd964; }
   .ctx.warn { color: #ff9f0a; font-weight: 600; }
-  .ctx.danger { color: #ff453a; font-weight: 700; animation: flash 0.9s ease-in-out infinite; }
+  .ctx.danger { color: #ff453a; font-weight: 700; }
   .ctx .hint { font-weight: 700; }
   .ctx .mdl { color: rgba(255, 255, 255, 0.4); font-weight: 400; }
-
-  @keyframes flash { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
 
   .age { font-size: 11px; color: rgba(255, 255, 255, 0.4); flex: 0 0 auto; font-variant-numeric: tabular-nums; }
   .empty { font-size: 12px; color: rgba(255, 255, 255, 0.4); padding: 6px 0; }
@@ -143,7 +196,7 @@ const fmtAge = (s) => {
 // (color thresholds below are absolute and independent of it).
 const CONTEXT_WINDOW = 1_000_000;
 const CTX_WARN = 150_000; // amber above this
-const CTX_DANGER = 300_000; // flashing red + "compact now" above this
+const CTX_DANGER = 300_000; // red + "compact now" above this
 
 const ctxLevel = (t) =>
   t >= CTX_DANGER ? "danger" : t >= CTX_WARN ? "warn" : "ok";
@@ -217,16 +270,32 @@ const pickOpinion = () => {
 
 const hideOpinion = () => { opWin().__xmOp = null; syncOpinion(); };
 
+// Account-wide usage limits shown as compact vertical bars (5H / W / F).
+const usageLevel = (p) => (p >= 90 ? "danger" : p >= 70 ? "warn" : "ok");
+
 export const render = ({ output }) => {
-  let sessions = [];
-  try { sessions = JSON.parse(output || "[]"); } catch (e) { sessions = []; }
+  let data = {};
+  try { data = JSON.parse(output || "{}"); } catch (e) { data = {}; }
+  const sessions = Array.isArray(data) ? data : data.sessions || [];
+  const usage = Array.isArray(data) ? null : data.usage || null;
+  const staleUsage =
+    usage && Date.now() / 1000 - (usage.updatedAt || 0) > 1800;
+
+  const limitBars = usage
+    ? [
+        { label: "5H", name: "5h", d: usage.fiveHour },
+        { label: "W", name: "Weekly", d: usage.weekly },
+        { label: "F", name: "Weekly (Fable)", d: usage.fable },
+      ]
+    : [];
 
   const busy = sessions.filter((s) => s.status === "busy").length;
   const attn = sessions.filter((s) => s.status === "needs-you" || s.status === "waiting").length;
   const shownOp = typeof window !== "undefined" ? window.__xmOp : null;
 
   return (
-    <div>
+    <div className="wrap">
+      <div className="main">
       <div className="hdr">
         <span>
           Claude Sessions
@@ -234,7 +303,7 @@ export const render = ({ output }) => {
             🎁<span className="tip">XM's opinions</span>
           </span>
         </span>
-        <span>
+        <span className="counts">
           {attn > 0 && <span className="attn">{attn} need you · </span>}{busy} busy · {sessions.length} live
         </span>
       </div>
@@ -278,6 +347,29 @@ export const render = ({ output }) => {
           <div className="age">{fmtAge(s.age)}</div>
         </div>
       ))}
+      </div>
+      {usage && (
+        <div className={`rail ${staleUsage ? "stale" : ""}`}>
+          {limitBars.map((L) => {
+            const p = L.d && typeof L.d.pct === "number" ? L.d.pct : null;
+            const lvl = p == null ? "na" : usageLevel(p);
+            return (
+              <div className="bar" key={L.label}>
+                <div className={`pct ${lvl}`}>{p == null ? "-" : p + "%"}</div>
+                <div className="track">
+                  <div className={`fill ${lvl}`} style={{ height: (p || 0) + "%" }} />
+                </div>
+                <div className="lbl">
+                  {L.label}
+                  <span className="ltip">
+                    {`${L.name} usage${p == null ? "" : `: ${p}%`}${L.d && L.d.reset ? ` · resets ${L.d.reset}` : ""}`}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };
