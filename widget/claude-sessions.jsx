@@ -75,6 +75,59 @@ export const className = `
 
   .age { font-size: 11px; color: rgba(255, 255, 255, 0.4); flex: 0 0 auto; font-variant-numeric: tabular-nums; }
   .empty { font-size: 12px; color: rgba(255, 255, 255, 0.4); padding: 6px 0; }
+
+  .gift {
+    position: relative;
+    cursor: pointer;
+    font-size: 12px;
+    margin-left: 7px;
+    display: inline-block;
+    transition: transform 0.12s ease;
+  }
+  .gift:hover { transform: scale(1.2) rotate(-8deg); }
+  .gift .tip {
+    position: absolute;
+    top: 150%;
+    left: 50%;
+    transform: translateX(-50%);
+    white-space: nowrap;
+    text-transform: none;
+    letter-spacing: 0.01em;
+    background: rgba(0, 0, 0, 0.88);
+    color: rgba(255, 255, 255, 0.92);
+    font-size: 10px;
+    padding: 3px 7px;
+    border-radius: 6px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+    z-index: 20;
+  }
+  .gift:hover .tip { opacity: 1; }
+
+  .oppanel {
+    position: relative;
+    margin: -2px 0 10px;
+    padding: 10px 12px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 10px;
+    cursor: pointer;
+    text-transform: none;
+    letter-spacing: normal;
+  }
+  .oppanel .oplabel {
+    font-size: 9px; letter-spacing: 0.08em; text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.35); margin-bottom: 5px;
+  }
+  .oppanel .optitle { font-size: 12px; font-weight: 600; color: #f5f5f7; line-height: 1.3; margin-bottom: 4px; }
+  .oppanel .opbody { font-size: 11px; color: rgba(255, 255, 255, 0.6); line-height: 1.45; }
+  .oppanel .opmore { font-size: 9px; color: rgba(255, 255, 255, 0.28); margin-top: 7px; }
+  .oppanel .opclose {
+    position: absolute; top: 6px; right: 10px;
+    font-size: 14px; line-height: 1; color: rgba(255, 255, 255, 0.35);
+  }
+  .oppanel .opclose:hover { color: rgba(255, 255, 255, 0.85); }
 `;
 
 const fmtAge = (s) => {
@@ -116,20 +169,86 @@ const fmtModel = (m) => {
   return ver ? `${family} ${ver}` : family;
 };
 
+// XM's engineering opinions, summarized from ~/OPINIONS.md. Click the gift box
+// in the header to surface one at random. The selected index lives on `window`
+// so it survives the 2s command refresh (render re-reads it each cycle); the
+// click handler also updates the DOM directly for instant feedback.
+const OPINIONS = [
+  { title: "Local correctness is not global correctness",
+    body: "Judge every decision against the system's invariants and existing patterns, not just whether it solves the immediate problem. A fix that works because of an adjacent behavior is unsound if that dependency is load-bearing. One canonical helper per concern - two conventions for the same thing is debt, not flexibility." },
+  { title: "Quality over dev-cost; YAGNI was pre-agent",
+    body: "YAGNI was built for when code was expensive to write. Agents made building and fixing cheap, so the binding constraint moved to guardrails that keep agents building sustainably. Give development cost little weight; optimize for simplicity, robustness, scalability, and long-term maintainability." },
+  { title: "Depend vs rebuild: judge where the value lives",
+    body: "Reuse usually wins. At partial fit, run the rubric: domain durability (depend on auth/crypto/protocols, rebuild churny marketplaces/workflows), coupling depth (depend on leaves, rebuild roots whose missing 20% turns mission-critical), and gate-ability (rebuild only where deterministic gates can verify the behavior)." },
+  { title: "Fix what you see",
+    body: "Unrelated lint failures, flaky tests, and clearly-off UI you pass along the way get fixed, not stepped around. Holding the quality bar is not scoped to the ticket." },
+  { title: "Code documents itself; commits carry the why",
+    body: "Names do the documenting; comments only for the non-obvious why. No tombstone comments - git history is the tombstone. Commits are atomic: one logical change in a working state, subject completes 'if applied, this commit will ___' without an 'and'. Stage selectively, never git add -A." },
+  { title: "State-change coupling belongs in code",
+    body: "'After X, also do Y' in a prompt is a bug no matter how open-ended the problem: it is coordination debt the model must hold in working memory. Wrap the follow-up inside the tool or function. Tool return values should describe what happened, never instruct what to do next." },
+  { title: "Test end states, not traversal",
+    body: "Assert on outcomes - DB rows, captured sends, reply text - not call counts or step ordering. When two implementations agree on your inputs but differ where you care, add another end-state test at a diverging input, not a traversal assert. Path asserts are legit only when the path itself is the contract." },
+  { title: "The test pyramid is wrong for small codebases",
+    body: "E2E is cheap insurance when agents write and maintain the tests. Reproduce bugs E2E as an end user would hit them before fixing; TDD for bugfixes and features. E2E's slow/flaky/expensive reputation is an underinvestment artifact from when engineer-hours were the bottleneck, not an intrinsic property." },
+];
+
+const opWin = () => (typeof window !== "undefined" ? window : {});
+
+const syncOpinion = () => {
+  const panel = document.getElementById("xm-op");
+  if (!panel) return;
+  const i = opWin().__xmOp;
+  if (i == null) { panel.style.display = "none"; return; }
+  panel.style.display = "block";
+  const t = document.getElementById("xm-op-t");
+  const b = document.getElementById("xm-op-b");
+  if (t) t.textContent = OPINIONS[i].title;
+  if (b) b.textContent = OPINIONS[i].body;
+};
+
+const pickOpinion = () => {
+  const n = OPINIONS.length;
+  let i = Math.floor(Math.random() * n);
+  const cur = opWin().__xmOp;
+  if (cur != null && n > 1) { while (i === cur) i = Math.floor(Math.random() * n); }
+  opWin().__xmOp = i;
+  syncOpinion();
+};
+
+const hideOpinion = () => { opWin().__xmOp = null; syncOpinion(); };
+
 export const render = ({ output }) => {
   let sessions = [];
   try { sessions = JSON.parse(output || "[]"); } catch (e) { sessions = []; }
 
   const busy = sessions.filter((s) => s.status === "busy").length;
   const attn = sessions.filter((s) => s.status === "needs-you" || s.status === "waiting").length;
+  const shownOp = typeof window !== "undefined" ? window.__xmOp : null;
 
   return (
     <div>
       <div className="hdr">
-        <span>Claude Sessions</span>
+        <span>
+          Claude Sessions
+          <span className="gift" onClick={pickOpinion}>
+            🎁<span className="tip">XM's opinions</span>
+          </span>
+        </span>
         <span>
           {attn > 0 && <span className="attn">{attn} need you · </span>}{busy} busy · {sessions.length} live
         </span>
+      </div>
+      <div
+        id="xm-op"
+        className="oppanel"
+        style={{ display: shownOp != null ? "block" : "none" }}
+        onClick={pickOpinion}
+      >
+        <div className="opclose" onClick={(e) => { e.stopPropagation(); hideOpinion(); }}>×</div>
+        <div className="oplabel">XM's opinions</div>
+        <div id="xm-op-t" className="optitle">{shownOp != null ? OPINIONS[shownOp].title : ""}</div>
+        <div id="xm-op-b" className="opbody">{shownOp != null ? OPINIONS[shownOp].body : ""}</div>
+        <div className="opmore">click for another · × to dismiss</div>
       </div>
       {sessions.length === 0 && <div className="empty">No live sessions</div>}
       {sessions.map((s) => (
