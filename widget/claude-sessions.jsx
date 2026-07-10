@@ -64,6 +64,15 @@ export const className = `
   .act { font-size: 11px; color: #64d2ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
   .act.warn { color: #ff9f0a; }
 
+  .ctx { font-size: 11px; margin-top: 2px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ctx.ok { color: #4cd964; }
+  .ctx.warn { color: #ff9f0a; font-weight: 600; }
+  .ctx.danger { color: #ff453a; font-weight: 700; animation: flash 0.9s ease-in-out infinite; }
+  .ctx .hint { font-weight: 700; }
+  .ctx .mdl { color: rgba(255, 255, 255, 0.4); font-weight: 400; }
+
+  @keyframes flash { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
+
   .age { font-size: 11px; color: rgba(255, 255, 255, 0.4); flex: 0 0 auto; font-variant-numeric: tabular-nums; }
   .empty { font-size: 12px; color: rgba(255, 255, 255, 0.4); padding: 6px 0; }
 `;
@@ -74,6 +83,37 @@ const fmtAge = (s) => {
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   if (s < 86400) return `${Math.floor(s / 3600)}h`;
   return `${Math.floor(s / 86400)}d`;
+};
+
+// Context-window budget. The 1M window is the Opus 4.8 [1m] beta; the model
+// string in the transcript doesn't mark the beta, so this is a fixed denominator
+// (color thresholds below are absolute and independent of it).
+const CONTEXT_WINDOW = 1_000_000;
+const CTX_WARN = 150_000; // amber above this
+const CTX_DANGER = 300_000; // flashing red + "compact now" above this
+
+const ctxLevel = (t) =>
+  t >= CTX_DANGER ? "danger" : t >= CTX_WARN ? "warn" : "ok";
+
+const ctxLabel = {
+  ok: "Safe",
+  warn: "Consider compacting",
+  danger: "compact now",
+};
+
+const fmtTokens = (n) => {
+  if (n < 1000) return `${n}`;
+  if (n < 1_000_000) return `${Math.round(n / 1000)}K`;
+  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+};
+
+// "claude-opus-4-8" -> "Opus 4.8", "claude-haiku-4-5-20251001" -> "Haiku 4.5".
+const fmtModel = (m) => {
+  if (!m) return "";
+  const parts = m.replace(/^claude-/, "").replace(/-\d{8}$/, "").split("-");
+  const family = parts[0].charAt(0).toUpperCase() + parts[0].slice(1);
+  const ver = parts.slice(1).join(".");
+  return ver ? `${family} ${ver}` : family;
 };
 
 export const render = ({ output }) => {
@@ -106,6 +146,13 @@ export const render = ({ output }) => {
             {s.activity && (
               <div className={`act ${s.status === "needs-you" ? "warn" : ""}`}>
                 {s.status === "needs-you" ? "⏸ " : "→ "}{s.activity}
+              </div>
+            )}
+            {s.contextTokens > 0 && (
+              <div className={`ctx ${ctxLevel(s.contextTokens)}`}>
+                {s.model && <span className="mdl">{fmtModel(s.model)} · </span>}
+                {fmtTokens(s.contextTokens)} / {fmtTokens(CONTEXT_WINDOW)}
+                <span className="hint"> · {ctxLabel[ctxLevel(s.contextTokens)]}</span>
               </div>
             )}
           </div>
