@@ -87,21 +87,22 @@ to force a refresh (e.g. from a hook).
 
 ## Supported hosts
 
-Click-to-focus detects the host app from the session's process tree and does the best it can per host:
+Click-to-focus detects the host app from the session's process tree, falling back to the session's environment (`ps eww`) when the tree walk can't reach an `.app` (daemon-reparented multiplexers). It does the best it can per host:
 
 | Host | Focus precision |
 |------|-----------------|
 | VS Code | window (raises the window whose workspace is the deepest ancestor of the session's cwd) |
 | VS Code forks - Cursor, Windsurf, VSCodium, Insiders | window, **best-effort** (their System Events process names are unverified; falls back to activating the app if that guess is wrong) |
 | Terminal.app | **tab** (selects the exact tab by tty) |
+| herdr (terminal multiplexer for AI agents) | **pane** (raises the GUI host by bundle id, then focuses the exact workspace+tab over herdr's socket API) |
 | iTerm2, JetBrains, Warp, Ghostty, other | app-level (activates the correct app) |
 
-Every host at least gets "activate the correct app"; VS Code and Terminal.app get precise window/tab focus. The correct app is always brought forward first, so a missing Accessibility/Automation grant only downgrades precision, never focuses the wrong app.
+Every host at least gets "activate the correct app"; VS Code, Terminal.app, and herdr get precise window/tab/pane focus. The correct app is always brought forward first, so a missing Accessibility/Automation grant only downgrades precision, never focuses the wrong app.
 
 ## Limitations
 
 - **VS Code focus is window-level, not tab-level.** Sessions sharing a folder share a window. (Focusing a specific terminal tab *inside* VS Code isn't reachable from outside it - see issue #1.)
-- **tmux / screen / ssh sessions:** the host app can't be resolved from the process tree (the shell is parented under a daemon, not an `.app`), so click-to-focus is a no-op for these. Not currently supported.
+- **tmux / screen / ssh sessions:** the shell is parented under a daemon, not an `.app`, so the process-tree walk can't resolve the host. When the session env still names the GUI host (`__CFBundleIdentifier`), focus falls back to activating the correct app; precise tab/pane targeting inside these multiplexers is not supported. (herdr is the exception - it exposes a socket API, so it gets exact pane focus.)
 - VS Code fork window-precision is written but **unverified** (no forks were available to test); it degrades to app-level activation if the process-name guess is wrong.
 - `needs-you` is driven by permission-prompt notifications; if you run with permission prompts suppressed, `waiting` (from the registry) is the reliable "blocked on you" signal.
 

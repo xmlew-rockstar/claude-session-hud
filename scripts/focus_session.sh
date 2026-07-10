@@ -7,9 +7,16 @@
 #   - VS Code + forks : raise the window whose workspace folder is the deepest
 #                       ancestor of the session cwd (Accessibility).
 #   - Terminal.app    : select the tab whose tty matches the session (Automation).
+#   - herdr           : raise the GUI host by bundle id, then surface the exact
+#                       workspace+tab over herdr's socket API (see below).
 #   - anything else   : activate the correct app (best-effort, app-level only).
 # The correct app is always brought forward first (needs no special permission);
 # the precise window/tab raise is best-effort on top of that.
+#
+# Daemon-reparented multiplexers (herdr, tmux, screen, ssh) break the tree walk:
+# the shell is reparented to a daemon under launchd, so no .app ancestor exists.
+# The session's *environment* still names the host, so when the walk comes up
+# empty we fall back to `ps eww` on the pid (__CFBundleIdentifier / HERDR_*).
 #
 # Usage: focus_session.sh <sessionId>
 
@@ -36,6 +43,12 @@ case "$(ps -o comm= -p "$pid" 2>/dev/null)" in
   *) exit 0 ;;
 esac
 
+# Read one variable from a process's environment. macOS has no /proc, so
+# `ps eww` is the only way to see another process's env; the values we need
+# (bundle id, herdr ids) contain no spaces, so splitting on whitespace is safe.
+proc_env() { ps eww -p "$1" 2>/dev/null | tr ' ' '\n' | sed -n "s/^$2=//p" | head -1; }
+sess_env() { proc_env "$pid" "$1"; }
+
 # Resolve the host .app by walking ancestors of the claude pid.
 hostapp=""
 cur="$pid"
@@ -50,8 +63,39 @@ while [ -n "$cur" ] && [ "$cur" != "1" ] && [ "$cur" != "0" ] && [ "$depth" -lt 
   cur="$(ps -o ppid= -p "$cur" 2>/dev/null | tr -d ' ')"
   depth=$(( depth + 1 ))
 done
-# Host undetermined (session died mid-click, sandboxed, etc): do nothing.
-[ -z "$hostapp" ] && exit 0
+# herdr: the tree walk can't reach the GUI host (shell is reparented to the
+# herdr daemon), and the tty-tab match can't work either (all panes multiplex
+# into one tty). Focus the exact workspace+tab over the socket, then raise the
+# host terminal so it comes forward already showing the right pane.
+#
+# The pane's own env is NOT a reliable host signal: herdr fabricates the pane's
+# terminal identity (it reports Apple_Terminal regardless of the real host). The
+# true GUI app is read from the herdr *client* process - the `herdr` attached to
+# a real terminal - whose env carries the actual __CFBundleIdentifier.
+if [ -n "$(sess_env HERDR_PANE_ID)" ]; then
+  if command -v herdr >/dev/null 2>&1; then
+    hsock="$(sess_env HERDR_SOCKET_PATH)"
+    hws="$(sess_env HERDR_WORKSPACE_ID)"
+    htab="$(sess_env HERDR_TAB_ID)"
+    [ -n "$hws" ]  && HERDR_SOCKET_PATH="$hsock" herdr workspace focus "$hws" >/dev/null 2>&1
+    [ -n "$htab" ] && HERDR_SOCKET_PATH="$hsock" herdr tab focus "$htab" >/dev/null 2>&1
+  fi
+  for hp in $(pgrep -x herdr 2>/dev/null); do
+    case "$(ps -o command= -p "$hp" 2>/dev/null)" in *" server" | *" server "*) continue ;; esac
+    b="$(proc_env "$hp" __CFBundleIdentifier)"
+    [ -n "$b" ] && { open -b "$b" 2>/dev/null; break; }
+  done
+  exit 0
+fi
+
+# Host undetermined by the tree walk. Other daemon-reparented multiplexers
+# (tmux, screen, ssh) still name the GUI host in the env - at least bring the
+# correct app forward rather than silently doing nothing.
+if [ -z "$hostapp" ]; then
+  cfbundle="$(sess_env __CFBundleIdentifier)"
+  [ -n "$cfbundle" ] && open -b "$cfbundle" 2>/dev/null
+  exit 0
+fi
 
 appname="${hostapp%.app}"
 
