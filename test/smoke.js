@@ -87,12 +87,17 @@ ok('widget rendered with real paths');
 const plist = fs.readFileSync(P.PLIST_FILE, 'utf8');
 assert(!plist.includes('__IDLE_SCRIPT__') && plist.includes(P.HOOKS_DIR), 'plist rendered');
 ok('launchd plist rendered with real paths');
+const usagePlist = fs.readFileSync(P.PLIST_FILE_USAGE, 'utf8');
+assert(!usagePlist.includes('__USAGE_SCRIPT__') && !usagePlist.includes('__PLIST_LABEL__'), 'usage plist placeholders replaced');
+assert(usagePlist.includes(path.join(P.HOOKS_DIR, 'usage_poll.sh')) && usagePlist.includes(P.PLIST_LABEL_USAGE), 'usage plist has real paths');
+ok('usage-poll plist rendered with real paths');
 
 // --- uninstall clears files ---
 execFileSync('node', [path.join(PKG_ROOT, 'bin', 'cli.js'), 'uninstall'],
   { env: { ...process.env, HOME: tmpHome }, stdio: 'ignore' });
 assert(!fs.existsSync(P.WIDGET_FILE), 'widget removed');
 assert(!fs.existsSync(P.PLIST_FILE), 'plist removed');
+assert(!fs.existsSync(P.PLIST_FILE_USAGE), 'usage plist removed');
 assert(!fs.existsSync(path.join(P.HOOKS_DIR, 'notify.sh')), 'scripts removed');
 ok('uninstall clears installed files');
 
