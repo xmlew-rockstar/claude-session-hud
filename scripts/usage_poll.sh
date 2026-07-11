@@ -45,10 +45,11 @@ for f in "$reg"/*.json; do
   pid="$(jq -r '.pid // empty' "$f" 2>/dev/null)"; [ -z "$pid" ] && continue
   kill -0 "$pid" 2>/dev/null || continue
   sid="$(jq -r '.sessionId // empty' "$f" 2>/dev/null)"; [ -z "$sid" ] && continue
-  cwd="$(jq -r '.cwd // empty' "$f" 2>/dev/null)"
-  # Claude Code encodes the cwd into the project dir name mapping both "/" and "." to "-".
-  tp="$proj/$(printf '%s' "$cwd" | sed 's#[/.]#-#g')/$sid.jsonl"
-  [ -f "$tp" ] && total=$(( total + $(wc -l < "$tp" 2>/dev/null || echo 0) ))
+  # Find the transcript by unique sessionId; see sessions_render.sh for why we
+  # don't reconstruct Claude Code's cwd->project-dir encoding.
+  for tp in "$proj"/*/"$sid".jsonl; do
+    [ -f "$tp" ] && total=$(( total + $(wc -l < "$tp" 2>/dev/null || echo 0) ))
+  done
 done
 
 last_poll=0; last_lines=0

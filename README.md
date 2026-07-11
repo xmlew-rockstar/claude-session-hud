@@ -13,6 +13,7 @@ Built on [Übersicht](https://tracesof.net/uebersicht/) and Claude Code hooks.
 - **Context-window usage** - per session, `<model> · <used> / 1M · <state>`, colored green/amber/red as it fills.
 - **Usage-limit bars** - a full-height right-side rail of `5H` / `W` / `F` bars (5-hour, weekly, and weekly-Fable limits) polled from `/usage`, each showing its percent on top. The poll is adaptive: it runs more often when sessions are actively burning usage, rarely when idle.
 - **Current activity** - "→ Bash: git status", "→ Editing settings.json", "⏸ awaiting permission".
+- **Stuck/runaway detection** - a session that looks `busy` might actually be blocked. The row flags `⚠ rate limited` / `API error` when the last turn is an API-error message, `↻ repeating <tool>` when it's spinning on the same tool call, and `◌ no output <n>m` when a busy session has gone quiet. A `stuck` count appears in the header.
 - **Click to focus** - clicking a row focuses the session's host app. The host is detected from the session's process tree, so it works beyond VS Code (see [Supported hosts](#supported-hosts)).
 - **Idle notifications** - a desktop notification when a session has been waiting on you for more than 60s.
 - **Notification hook** - desktop notifications for Claude Code's own notification events.
