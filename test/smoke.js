@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const assert = require('assert');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawn } = require('child_process');
 
 const PKG_ROOT = path.join(__dirname, '..');
 let pass = 0;
@@ -91,6 +91,36 @@ const usagePlist = fs.readFileSync(P.PLIST_FILE_USAGE, 'utf8');
 assert(!usagePlist.includes('__USAGE_SCRIPT__') && !usagePlist.includes('__PLIST_LABEL__'), 'usage plist placeholders replaced');
 assert(usagePlist.includes(path.join(P.HOOKS_DIR, 'usage_poll.sh')) && usagePlist.includes(P.PLIST_LABEL_USAGE), 'usage plist has real paths');
 ok('usage-poll plist rendered with real paths');
+
+// --- sessions_render resolves title + context for a project path with a dot ---
+// Regression: the transcript was located by re-encoding cwd with only '/'->'-',
+// so any cwd containing a '.' pointed at the wrong project dir and the row lost
+// both its title and context-usage. Locating by unique sessionId fixes it.
+console.log('\nsessions_render (dotted project path):');
+const reg = path.join(P.CLAUDE_DIR, 'sessions');
+fs.mkdirSync(reg, { recursive: true });
+const sid = '11111111-2222-3333-4444-555555555555';
+// Claude Code maps both '/' and '.' to '-', so /tmp/my.proj -> -tmp-my-proj.
+const projDir = path.join(P.CLAUDE_DIR, 'projects', '-tmp-my-proj');
+fs.mkdirSync(projDir, { recursive: true });
+fs.writeFileSync(path.join(projDir, `${sid}.jsonl`),
+  '{"type":"ai-title","aiTitle":"Dotted path title"}\n' +
+  '{"type":"assistant","isSidechain":false,"message":{"model":"claude-opus-4-8",' +
+  '"usage":{"input_tokens":1000,"cache_creation_input_tokens":2000,"cache_read_input_tokens":50000}}}\n');
+const sleeper = spawn('sleep', ['30']);
+fs.writeFileSync(path.join(reg, `${sleeper.pid}.json`), JSON.stringify({
+  pid: sleeper.pid, sessionId: sid, cwd: '/tmp/my.proj',
+  name: 'reprosession', status: 'busy', updatedAt: Date.now(),
+}));
+const rendered = JSON.parse(execFileSync('bash', [path.join(PKG_ROOT, 'scripts', 'sessions_render.sh')],
+  { env: { ...process.env, HOME: tmpHome }, encoding: 'utf8' }));
+sleeper.kill();
+const dotted = rendered.sessions.find((x) => x.sessionId === sid);
+assert(dotted, 'dotted-cwd session is present in render output');
+assert.strictEqual(dotted.title, 'Dotted path title', `title resolved (got '${dotted && dotted.title}')`);
+assert.strictEqual(dotted.contextTokens, 53000, `context resolved (got ${dotted && dotted.contextTokens})`);
+ok('sessions_render resolves title + context for a dotted project path');
+fs.rmSync(path.join(reg, `${sleeper.pid}.json`));
 
 // --- uninstall clears files ---
 execFileSync('node', [path.join(PKG_ROOT, 'bin', 'cli.js'), 'uninstall'],

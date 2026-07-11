@@ -30,10 +30,15 @@ for f in "${files[@]}"; do
   alive_pids="$alive_pids $pid"
 
   sid="$(jq -r '.sessionId // empty' "$f" 2>/dev/null)"
-  cwd="$(jq -r '.cwd // empty' "$f" 2>/dev/null)"
   [ -z "$sid" ] && continue
-  tp="$proj/$(printf '%s' "$cwd" | sed 's#/#-#g')/$sid.jsonl"
-  if [ -f "$tp" ]; then
+  # Locate the session transcript by its globally-unique sessionId rather than
+  # reconstructing Claude Code's cwd->project-dir encoding (which maps both '/'
+  # and '.' to '-', plus other rules we don't want to track).
+  tp=""
+  for cand in "$proj"/*/"$sid".jsonl; do
+    [ -f "$cand" ] && { tp="$cand"; break; }
+  done
+  if [ -n "$tp" ]; then
     title="$(grep '"type":"ai-title"' "$tp" 2>/dev/null | tail -1 | jq -r '.aiTitle // empty' 2>/dev/null)"
     [ -n "$title" ] && titles_tsv="$titles_tsv$sid	$title
 "
