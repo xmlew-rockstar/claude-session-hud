@@ -35,6 +35,7 @@ export const className = `
     margin-bottom: 10px;
   }
   .attn { color: #ff9f0a; font-weight: 600; }
+  .stuck { color: #ff453a; font-weight: 600; }
   .counts { white-space: nowrap; }
 
   .rail {
@@ -107,6 +108,7 @@ export const className = `
   .idle { background: rgba(255, 255, 255, 0.28); }
   .waiting { background: #64d2ff; box-shadow: 0 0 8px #64d2ff; animation: pulse 1.8s ease-in-out infinite; }
   .needs-you { background: #ff9f0a; box-shadow: 0 0 8px #ff9f0a; animation: pulse 1s ease-in-out infinite; }
+  .dot.err { background: #ff453a; box-shadow: 0 0 8px #ff453a; animation: pulse 1s ease-in-out infinite; }
 
   @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
 
@@ -118,6 +120,14 @@ export const className = `
   .sub { font-size: 11px; color: rgba(255, 255, 255, 0.45); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .act { font-size: 11px; color: #64d2ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
   .act.warn { color: #ff9f0a; }
+
+  .health {
+    font-size: 11px; font-weight: 600; margin-top: 2px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .health.error { color: #ff453a; }
+  .health.loop { color: #ff9f0a; }
+  .health.stalled { color: rgba(255, 255, 255, 0.5); }
 
   .ctx { font-size: 11px; margin-top: 2px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .ctx.ok { color: #4cd964; }
@@ -273,6 +283,11 @@ const hideOpinion = () => { opWin().__xmOp = null; syncOpinion(); };
 // Account-wide usage limits shown as compact vertical bars (5H / W / F).
 const usageLevel = (p) => (p >= 90 ? "danger" : p >= 70 ? "warn" : "ok");
 
+// Stuck/runaway signal (issue #6): a row can look "busy" while actually blocked
+// on an API error, spinning on one tool, or hung. sessions_render.sh emits at
+// most one health state per session; the icon makes the kind glanceable.
+const healthIcon = { error: "⚠", loop: "↻", stalled: "◌" };
+
 export const render = ({ output }) => {
   let data = {};
   try { data = JSON.parse(output || "{}"); } catch (e) { data = {}; }
@@ -291,6 +306,7 @@ export const render = ({ output }) => {
 
   const busy = sessions.filter((s) => s.status === "busy").length;
   const attn = sessions.filter((s) => s.status === "needs-you" || s.status === "waiting").length;
+  const stuck = sessions.filter((s) => s.health).length;
   const shownOp = typeof window !== "undefined" ? window.__xmOp : null;
 
   return (
@@ -304,7 +320,9 @@ export const render = ({ output }) => {
           </span>
         </span>
         <span className="counts">
-          {attn > 0 && <span className="attn">{attn} need you · </span>}{busy} busy · {sessions.length} live
+          {attn > 0 && <span className="attn">{attn} need you · </span>}
+          {stuck > 0 && <span className="stuck">{stuck} stuck · </span>}
+          {busy} busy · {sessions.length} live
         </span>
       </div>
       <div
@@ -327,10 +345,15 @@ export const render = ({ output }) => {
           title={`Focus VS Code window for ${s.project}`}
           onClick={() => run(`__HOOKS_DIR__/focus_session.sh '${s.sessionId}'`)}
         >
-          <div className={`dot ${s.status}`} />
+          <div className={`dot ${s.status}${s.health && s.health.state === "error" ? " err" : ""}`} />
           <div className="meta">
             <div className="name">{s.title || s.name}</div>
             <div className="sub">{s.name} · {s.status}</div>
+            {s.health && (
+              <div className={`health ${s.health.state}`}>
+                {healthIcon[s.health.state] || "⚠"} {s.health.detail}
+              </div>
+            )}
             {s.activity && (
               <div className={`act ${s.status === "needs-you" ? "warn" : ""}`}>
                 {s.status === "needs-you" ? "⏸ " : "→ "}{s.activity}

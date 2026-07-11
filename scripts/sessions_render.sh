@@ -13,6 +13,24 @@ act="$HOME/.claude/session-activity"
 proj="$HOME/.claude/projects"
 now="$(date +%s)"
 
+# Stuck/runaway detection (issue #6). A "busy" row can actually be blocked on an
+# API error, spinning on the same tool call, or hung on a long/stalled operation.
+# These are heuristics computed read-only from the transcript; see each site.
+LOOP_N=5          # this many identical consecutive tool calls at the tail = loop
+STALL_SECS=300    # busy + no transcript write for this long = "no output" (soft)
+TAIL_LINES=400    # bound the per-refresh transcript scan for the health signals
+
+# Collapse an API-error message into a short, glanceable label.
+classify_err() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    *limit*)                                echo "rate limited" ;;
+    *login*|*"logged in"*|*credential*)     echo "not logged in" ;;
+    *"timed out"*|*timeout*)                echo "timed out" ;;
+    *connect*|*socket*|*connection*)        echo "connection error" ;;
+    *)                                      echo "API error" ;;
+  esac
+}
+
 shopt -s nullglob
 files=("$reg"/*.json)
 if [ ${#files[@]} -eq 0 ]; then
@@ -23,6 +41,7 @@ fi
 alive_pids=""
 titles_tsv=""
 ctx_tsv=""
+health_tsv=""
 for f in "${files[@]}"; do
   pid="$(jq -r '.pid // empty' "$f" 2>/dev/null)"
   [ -z "$pid" ] && continue
@@ -31,6 +50,7 @@ for f in "${files[@]}"; do
 
   sid="$(jq -r '.sessionId // empty' "$f" 2>/dev/null)"
   [ -z "$sid" ] && continue
+  rstatus="$(jq -r '.status // empty' "$f" 2>/dev/null)"
   # Locate the session transcript by its globally-unique sessionId rather than
   # reconstructing Claude Code's cwd->project-dir encoding (which maps both '/'
   # and '.' to '-', plus other rules we don't want to track).
@@ -56,6 +76,47 @@ for f in "${files[@]}"; do
     cmodel="$(printf '%s' "$cj" | jq -r '.m // ""' 2>/dev/null)"
     ctx_tsv="$ctx_tsv$sid	$ctok	$cmodel
 "
+
+    # --- Health signal (issue #6): error > loop > stalled, first match wins. ---
+    # All derived from a bounded tail so cost stays flat regardless of transcript
+    # size. `fromjson?` skips any malformed line without aborting the stream.
+    tailbuf="$(tail -n "$TAIL_LINES" "$tp" 2>/dev/null)"
+    hstate=""; hdetail=""
+
+    # Error/rate-limit: the last assistant message is an API-error message
+    # (isApiErrorMessage). Independent of status - a rate-limited session may sit
+    # in "idle"/"waiting" while blocked. If a newer non-error reply exists the
+    # session recovered and this is empty.
+    apierr="$(printf '%s\n' "$tailbuf" | grep '"type":"assistant"' | tail -1 \
+      | jq -r 'if (.isApiErrorMessage == true)
+               then ((.message.content // []) | if type=="array" then (map(.text // "") | join(" ")) else tostring end)
+               else empty end' 2>/dev/null)"
+
+    if [ -n "$apierr" ]; then
+      hstate="error"; hdetail="$(classify_err "$apierr")"
+    elif [ "$rstatus" = "busy" ]; then
+      # Loop: the last LOOP_N tool calls are byte-identical (same name+input).
+      lastsigs="$(printf '%s\n' "$tailbuf" \
+        | jq -cR 'fromjson? // empty | select(.type=="assistant")
+                  | (.message.content // []) | .[]? | select(.type=="tool_use") | {n:.name, i:.input}' 2>/dev/null \
+        | tail -n "$LOOP_N")"
+      sigcount="$(printf '%s\n' "$lastsigs" | grep -c .)"
+      uniqcount="$(printf '%s\n' "$lastsigs" | sort -u | grep -c .)"
+      # Stalled: busy but nothing written to the transcript for a while. A single
+      # genuinely long tool (build/test) can trip this, so it's a soft signal.
+      mtime="$(stat -f %m "$tp" 2>/dev/null || echo 0)"
+      silent=$(( now - mtime ))
+
+      if [ "$sigcount" -ge "$LOOP_N" ] && [ "$uniqcount" -eq 1 ]; then
+        loname="$(printf '%s\n' "$lastsigs" | tail -1 | jq -r '.n // "tool"' 2>/dev/null)"
+        hstate="loop"; hdetail="repeating ${loname:-tool}"
+      elif [ "$silent" -ge "$STALL_SECS" ]; then
+        hstate="stalled"; hdetail="no output $(( silent / 60 ))m"
+      fi
+    fi
+
+    [ -n "$hstate" ] && health_tsv="$health_tsv$sid	$hstate	$hdetail
+"
   fi
 done
 
@@ -64,6 +125,9 @@ title_map="$(printf '%s' "$titles_tsv" | jq -R -s 'split("\n") | map(select(leng
 
 ctx_map="$(printf '%s' "$ctx_tsv" | jq -R -s 'split("\n") | map(select(length>0) | split("\t")) | map({(.[0]): {contextTokens: ((.[1] | tonumber?) // 0), model: (.[2] // "")}}) | add // {}')"
 [ -z "$ctx_map" ] && ctx_map="{}"
+
+health_map="$(printf '%s' "$health_tsv" | jq -R -s 'split("\n") | map(select(length>0) | split("\t")) | map({(.[0]): {state: .[1], detail: (.[2] // "")}}) | add // {}')"
+[ -z "$health_map" ] && health_map="{}"
 
 actfiles=("$act"/*.json)
 if [ ${#actfiles[@]} -gt 0 ]; then
@@ -82,6 +146,7 @@ jq -s \
   --argjson activity "$activity_map" \
   --argjson titles "$title_map" \
   --argjson ctx "$ctx_map" \
+  --argjson health "$health_map" \
   --argjson usage "$usage_json" '
   {
     sessions: (
@@ -90,6 +155,7 @@ jq -s \
   | map(
       ($activity[.sessionId] // {}) as $a
       | ($ctx[.sessionId] // {}) as $c
+      | ($health[.sessionId] // null) as $h
       | {
           pid,
           sessionId,
@@ -101,6 +167,7 @@ jq -s \
             if ($a.kind // "") == "needs-you" then "needs-you"
             else (.status // "idle") end
           ),
+          health: (if ($h.state // "") != "" then $h else null end),
           activity: ($a.activity // ""),
           cwd: (.cwd // ""),
           project: ((.cwd // "") | split("/") | last),

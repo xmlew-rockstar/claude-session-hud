@@ -122,6 +122,48 @@ assert.strictEqual(dotted.contextTokens, 53000, `context resolved (got ${dotted 
 ok('sessions_render resolves title + context for a dotted project path');
 fs.rmSync(path.join(reg, `${sleeper.pid}.json`));
 
+// --- sessions_render surfaces stuck/runaway health signals (issue #6) ---
+console.log('\nsessions_render (health signals):');
+const usageLine = '{"type":"assistant","isSidechain":false,"message":{"model":"claude-opus-4-8",'
+  + '"usage":{"input_tokens":100,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}\n';
+const toolLine = (cmd) => '{"type":"assistant","isSidechain":false,"message":{"content":'
+  + `[{"type":"tool_use","name":"Bash","input":{"command":${JSON.stringify(cmd)}}}]}}\n`;
+const healthProj = path.join(P.CLAUDE_DIR, 'projects', 'health-proj');
+fs.mkdirSync(healthProj, { recursive: true });
+
+// error: last assistant line is an API-error message, even though status=idle.
+const errSid = 'aaaa1111-2222-3333-4444-555555555555';
+fs.writeFileSync(path.join(healthProj, `${errSid}.jsonl`), usageLine
+  + '{"type":"assistant","isApiErrorMessage":true,"message":{"content":'
+  + '[{"type":"text","text":"You have hit your session limit - resets 3pm"}]}}\n');
+// loop: the last 5 tool calls are identical, status=busy.
+const loopSid = 'bbbb1111-2222-3333-4444-555555555555';
+fs.writeFileSync(path.join(healthProj, `${loopSid}.jsonl`),
+  usageLine + toolLine('npm test').repeat(5));
+
+const errSleeper = spawn('sleep', ['30']);
+const loopSleeper = spawn('sleep', ['30']);
+fs.writeFileSync(path.join(reg, `${errSleeper.pid}.json`), JSON.stringify({
+  pid: errSleeper.pid, sessionId: errSid, cwd: '/w/err', name: 'err', status: 'idle', updatedAt: Date.now(),
+}));
+fs.writeFileSync(path.join(reg, `${loopSleeper.pid}.json`), JSON.stringify({
+  pid: loopSleeper.pid, sessionId: loopSid, cwd: '/w/loop', name: 'loop', status: 'busy', updatedAt: Date.now(),
+}));
+const health = JSON.parse(execFileSync('bash', [path.join(PKG_ROOT, 'scripts', 'sessions_render.sh')],
+  { env: { ...process.env, HOME: tmpHome }, encoding: 'utf8' }));
+errSleeper.kill();
+loopSleeper.kill();
+const errSess = health.sessions.find((x) => x.sessionId === errSid);
+const loopSess = health.sessions.find((x) => x.sessionId === loopSid);
+assert(errSess && errSess.health && errSess.health.state === 'error',
+  `error health flagged (got ${JSON.stringify(errSess && errSess.health)})`);
+ok('flags an API-error session (rate limited) regardless of status');
+assert(loopSess && loopSess.health && loopSess.health.state === 'loop',
+  `loop health flagged (got ${JSON.stringify(loopSess && loopSess.health)})`);
+ok('flags a session repeating the same tool call as a loop');
+fs.rmSync(path.join(reg, `${errSleeper.pid}.json`));
+fs.rmSync(path.join(reg, `${loopSleeper.pid}.json`));
+
 // --- uninstall clears files ---
 execFileSync('node', [path.join(PKG_ROOT, 'bin', 'cli.js'), 'uninstall'],
   { env: { ...process.env, HOME: tmpHome }, stdio: 'ignore' });
